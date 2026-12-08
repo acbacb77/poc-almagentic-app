@@ -1,7 +1,8 @@
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.catalogo import Catalogo, Producto
 from app.observabilidad import registrar_busqueda
@@ -30,6 +31,24 @@ class ProductoV2(BaseModel):
     precio: Precio
 
 
+class ResumenCatalogo(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "total": 6,
+                "precio_minimo": {"importe": "4.50", "moneda": "EUR"},
+                "precio_maximo": {"importe": "99.90", "moneda": "EUR"},
+                "precio_medio": {"importe": "35.17", "moneda": "EUR"},
+            }
+        }
+    )
+
+    total: int
+    precio_minimo: Precio
+    precio_maximo: Precio
+    precio_medio: Precio
+
+
 def a_v2(producto: Producto, moneda: str) -> ProductoV2:
     # El catálogo ya garantiza exactamente 2 decimales: el importe es ese valor, sin redondeo.
     precio = Precio(importe=format(producto.precio, "f"), moneda=moneda)
@@ -47,6 +66,31 @@ def listar_productos(catalogo: CatalogoDep, q: str | None = None) -> list[Produc
     encontrados = catalogo.buscar_por_nombre(texto)
     registrar_busqueda(len(texto), len(encontrados))
     return [a_v2(p, catalogo.moneda) for p in encontrados]
+
+
+# Debe ir antes de `/{id}`: `resumen` es un identificador reservado.
+@router.get(
+    "/resumen",
+    summary="Resumen del catálogo",
+    description=(
+        "Devuelve cuántos productos hay en el catálogo y sus precios mínimo, máximo y medio, "
+        "con el importe como texto de 2 decimales y la moneda del catálogo. El precio medio "
+        "se redondea a 2 decimales (mitades hacia arriba). No admite filtros."
+    ),
+)
+def resumen_catalogo(catalogo: CatalogoDep) -> ResumenCatalogo:
+    precios = [p.precio for p in catalogo.productos]
+    medio = (sum(precios, Decimal(0)) / len(precios)).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+    def precio(importe: Decimal) -> Precio:
+        return Precio(importe=format(importe, "f"), moneda=catalogo.moneda)
+
+    return ResumenCatalogo(
+        total=len(precios),
+        precio_minimo=precio(min(precios)),
+        precio_maximo=precio(max(precios)),
+        precio_medio=precio(medio),
+    )
 
 
 @router.get("/{id}", responses={404: {"description": "Producto no encontrado"}})
